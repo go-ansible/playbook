@@ -500,7 +500,13 @@ func parse(data []byte, baseDir, vaultPassword string) (Playbook, error) {
 // play is parsed, since a role's handlers/main.yml is meant to be
 // notifiable by any task in the play, not just the role's own tasks.
 type parseCtx struct {
-	baseDir      string
+	baseDir string
+	// taskDir is the directory of the task file currently being
+	// parsed; include_tasks/import_tasks resolve relative to it. It
+	// differs from baseDir inside a role (roles/<name>/tasks) and in
+	// nested includes (any subdirectory), and is empty while parsing
+	// the top-level playbook whose tasks resolve against baseDir.
+	taskDir      string
 	roleHandlers *[]Task
 
 	// vaultPassword decrypts any file this parse reads that turns out to
@@ -1316,6 +1322,13 @@ func includeTasksTask(ctx parseCtx, t Task, key string, v any) (Task, error) {
 	if err != nil {
 		return t, fmt.Errorf("task %q: %s: %w", t.Name, key, err)
 	}
+	// Includes resolve relative to the file containing the directive,
+	// which is the playbook directory at top level but the role's
+	// tasks/ (or a nested include's subdirectory) inside a role.
+	baseDir := ctx.taskDir
+	if baseDir == "" {
+		baseDir = ctx.baseDir
+	}
 	// Real Ansible announces a DYNAMIC include with a banner and an
 	// "included: <path> for <host>" line, which counts toward ok in the
 	// recap; a static import announces nothing. This port is static for
@@ -1324,12 +1337,12 @@ func includeTasksTask(ctx parseCtx, t Task, key string, v any) (Task, error) {
 	if key == "include_tasks" {
 		// Real prints the ABSOLUTE resolved path, whatever the
 		// playbook was invoked as.
-		t.IncludedFile = filepath.Join(ctx.baseDir, path)
+		t.IncludedFile = filepath.Join(baseDir, path)
 		if abs, err := filepath.Abs(t.IncludedFile); err == nil {
 			t.IncludedFile = abs
 		}
 	}
-	tasks, err := loadYAMLTaskFile(ctx, filepath.Join(ctx.baseDir, path), false)
+	tasks, err := loadYAMLTaskFile(ctx, filepath.Join(baseDir, path), false)
 	if err != nil {
 		return t, fmt.Errorf("task %q: %s %s: %w", t.Name, key, path, err)
 	}
@@ -1646,8 +1659,10 @@ func loadYAMLTaskFile(ctx parseCtx, path string, optional bool) ([]Task, error) 
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	out := make([]Task, 0, len(raw))
+	fileCtx := ctx
+	fileCtx.taskDir = filepath.Dir(path)
 	for i, m := range raw {
-		t, err := parseTask(ctx, m)
+		t, err := parseTask(fileCtx, m)
 		if err != nil {
 			return nil, fmt.Errorf("%s: item %d: %w", path, i, err)
 		}
