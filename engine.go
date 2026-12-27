@@ -1956,8 +1956,22 @@ func (ec *execCtx) runTaskOnHost(ctx context.Context, task Task, st *hostState, 
 				argsFailed = looping
 				break
 			}
-			if task.Module == "template" {
-				args["_vars"] = mergedVars
+			if modules.NormalizeName(task.Module) == "template" {
+				// Real's template action injects ansible_managed when
+				// the user has not defined it (its own default is
+				// "Ansible managed", from DEFAULT_MANAGED_STR). Only
+				// the template's variable context gets it, matching
+				// where real adds it -- after task arg templating,
+				// not into the task's ordinary variable scope.
+				templateVars := mergedVars
+				if _, ok := mergedVars["ansible_managed"]; !ok {
+					templateVars = make(map[string]any, len(mergedVars)+1)
+					for k, v := range mergedVars {
+						templateVars[k] = v
+					}
+					templateVars["ansible_managed"] = "Ansible managed"
+				}
+				args["_vars"] = templateVars
 			}
 
 			var handled bool
